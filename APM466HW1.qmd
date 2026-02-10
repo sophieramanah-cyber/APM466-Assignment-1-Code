@@ -1,0 +1,435 @@
+---
+title: "APM466 Assignment 1 Code"
+format: pdf
+editor: visual
+---
+
+```{r}
+library(readr)
+library(lubridate)
+library(ggplot2)
+library(dplyr)
+
+raw_data <- read_csv("10bondinfo.csv")
+
+bond_data <- raw_data %>%
+  mutate(
+    Coupon = as.numeric(gsub("%", "", Coupon)) / 100,
+    Maturity = mdy(`Maturity Date`),
+    Price = as.numeric(`Close Price (% of par)`) / 100,
+    Freq = as.numeric(`No. of Payments per Year`),
+    CouponStart = mdy(`Coupon Start Date`),
+    EvalDate = ymd(date)
+  )
+
+calc_ai <- function(settle, start, maturity, coupon, freq) {
+  if(is.na(start) | is.na(coupon) | is.na(freq)) return(0)
+  cpn_dates <- seq(start, maturity, by = paste0(12/freq, " months"))
+  last_cpn <- max(cpn_dates[cpn_dates <= settle])
+  next_cpn <- min(cpn_dates[cpn_dates > settle])
+  days_accrued <- as.numeric(settle - last_cpn)
+  days_in_period <- as.numeric(next_cpn - last_cpn)
+  return((coupon / freq) * (days_accrued / days_in_period))
+}
+
+ytm_func <- function(price_dirty, coupon, freq, settle, maturity) {
+  if(is.na(maturity) | maturity <= settle) return(NA)
+  ttm <- as.numeric(maturity - settle) / 365.25
+  n_cpns <- ceiling(ttm * freq)
+  times <- seq(ttm %% (1/freq), ttm, length.out = n_cpns)
+  if(any(times == 0)) times[times == 0] <- 1/freq 
+  cf <- rep((coupon * 100) / freq, n_cpns)
+  cf[n_cpns] <- cf[n_cpns] + 100 
+  f_obj <- function(y) sum(cf / (1 + y/freq)^(times * freq)) - (price_dirty * 100)
+  tryCatch(uniroot(f_obj, interval = c(-0.05, 0.15))$root, error = function(e) NA)
+}
+
+bond_results <- bond_data %>%
+  rowwise() %>%
+  mutate(
+    AI = calc_ai(EvalDate, CouponStart, Maturity, Coupon, Freq),
+    DirtyPrice = Price + AI,
+    YTM = ytm_func(DirtyPrice, Coupon, Freq, EvalDate, Maturity),
+    TTM = as.numeric(Maturity - EvalDate) / 365.25
+  ) %>%
+  ungroup()
+
+interp_grid <- seq(0.1, 5, by = 0.1)
+plot_data <- bond_results %>%
+  group_by(EvalDate) %>%
+  do({
+    interp <- approx(x = .$TTM, y = .$YTM, xout = interp_grid, rule = 2)
+    data.frame(TTM = interp$x, YTM = interp$y)
+  })
+
+
+```
+
+```{r}
+ggplot(plot_data, aes(x = TTM, y = YTM, color = as.factor(EvalDate), group = EvalDate)) +
+  geom_line(linewidth = 1) +
+  geom_point(data = bond_results %>% filter(TTM <= 5.5), 
+             aes(x = TTM, y = YTM), size = 1.5, alpha = 0.4) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 0.1)) +
+  labs(
+    title = "Government of Canada Yield Curves (YTM)",
+    subtitle = "Jan 5 - Jan 19, 2026 | Superimposed Linear Interpolation",
+    x = "Time to Maturity (Years)",
+    y = "Yield to Maturity",
+    color = "Date"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+```{r}
+library(tidyr)
+library(dplyr)
+library(readr)
+
+ytm_table <- bond_results %>%
+  mutate(YTM_Pct = round(YTM * 100, 4)) %>%
+  select(ISIN, EvalDate, YTM_Pct) %>%
+  pivot_wider(names_from = EvalDate, values_from = YTM_Pct) %>%
+  arrange(ISIN)
+
+print(ytm_table)
+
+write_csv(ytm_table, "ytm_summary_table.csv")
+
+
+```
+
+```{r}
+library(readr)
+library(lubridate)
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+
+
+bond_data <- read_csv("10bondinfo.csv") %>%
+  mutate(
+    Coupon = as.numeric(gsub("%", "", Coupon)) / 100,
+    Maturity = mdy(`Maturity Date`),
+    Price = as.numeric(`Close Price (% of par)`) / 100,
+    Freq = 2,
+    CpnStart = mdy(`Coupon Start Date`),
+    EvalDate = ymd(date)
+  )
+
+calc_ai <- function(settle, start, maturity, coupon, freq) {
+  cpn_dates <- seq(start, maturity, by = "6 months")
+  last_cpn <- max(cpn_dates[cpn_dates <= settle])
+  next_cpn <- min(cpn_dates[cpn_dates > settle])
+  return((coupon / freq) * (as.numeric(settle - last_cpn) / as.numeric(next_cpn - last_cpn)))
+}
+
+ytm_func <- function(price_dirty, coupon, settle, maturity) {
+  ttm <- as.numeric(maturity - settle) / 365.25
+  n_cpns <- ceiling(ttm * 2)
+  times <- seq(ttm %% 0.5, ttm, length.out = n_cpns)
+  if(any(times == 0)) times[times == 0] <- 0.5
+  cf <- c(rep((coupon * 100) / 2, n_cpns - 1), (coupon * 100) / 2 + 100)
+  f_obj <- function(y) sum(cf / (1 + y/2)^(2 * times)) - (price_dirty * 100)
+  tryCatch(uniroot(f_obj, interval = c(-0.05, 0.15))$root, error = function(e) NA)
+}
+
+results <- bond_data %>%
+  rowwise() %>%
+  mutate(
+    AI = calc_ai(EvalDate, CpnStart, Maturity, Coupon, Freq),
+    DirtyPrice = Price + AI,
+    YTM = ytm_func(DirtyPrice, Coupon, EvalDate, Maturity),
+    TTM = as.numeric(Maturity - EvalDate) / 365.25
+  ) %>%
+  ungroup()
+
+interp_grid <- seq(0.1, 5, by = 0.05)
+plot_data <- results %>%
+  group_by(EvalDate) %>%
+  do({
+    interp <- approx(x = .$TTM, y = .$YTM, xout = interp_grid, rule = 2)
+    data.frame(TTM = interp$x, YTM = interp$y)
+  })
+
+ggplot(plot_data, aes(x = TTM, y = YTM, color = as.factor(EvalDate), group = EvalDate)) +
+  geom_line(linewidth = 0.8) +
+  scale_y_continuous(labels = scales::percent_format()) +
+  labs(title = "5-Year YTM Curves (Jan 5 - 19, 2026)", x = "Years to Maturity", y = "Yield", color = "Date") +
+  theme_minimal()
+
+
+```
+
+```{r}
+
+all_spots <- bond_results %>%
+  group_by(EvalDate) %>%
+  do({
+   
+    day_df <- . %>% arrange(TTM) 
+    day_df <- as.data.frame(.) %>% arrange(TTM)
+    
+    solved_spots <- data.frame(ttm = numeric(), rate = numeric())
+    
+    for (i in 1:nrow(day_df)) {
+      P <- day_df$DirtyPrice[i] * 100
+      C <- (day_df$Coupon[i] * 100) / 2
+      T_mat <- day_df$TTM[i]
+      
+      cpn_times <- seq(T_mat %% 0.5, T_mat, by = 0.5)
+      if(any(cpn_times == 0)) cpn_times[cpn_times == 0] <- 0.5
+      
+      find_spot <- function(r_new) {
+        pvs <- 0
+        if(length(cpn_times) > 1) {
+          for (j in 1:(length(cpn_times)-1)) {
+            t_j <- cpn_times[j]
+           
+            if(nrow(solved_spots) < 2) {
+                r_j <- solved_spots$rate[1]
+            } else {
+                r_j <- approx(solved_spots$ttm, solved_spots$rate, xout = t_j, rule = 2)$y
+            }
+            pvs <- pvs + C * exp(-r_j * t_j)
+          }
+        }
+        final_pv <- (100 + C) * exp(-r_new * T_mat)
+        return(pvs + final_pv - P)
+      }
+      
+      
+      sol <- tryCatch(
+        uniroot(find_spot, interval = c(-0.1, 0.2))$root, 
+        error = function(e) NA
+      )
+      
+      if(!is.na(sol)) {
+        solved_spots <- rbind(solved_spots, data.frame(ttm = T_mat, rate = sol))
+      }
+    }
+    solved_spots
+  }) %>%
+  ungroup()
+
+interp_grid <- seq(1, 5, by = 0.1)
+
+spot_plot_data <- all_spots %>%
+  filter(!is.na(rate)) %>%
+  group_by(EvalDate) %>%
+  do({
+   
+    if(nrow(.) >= 2) {
+      interp <- approx(x = .$ttm, y = .$rate, xout = interp_grid, rule = 2)
+      data.frame(Year = interp$x, SpotRate = interp$y)
+    } else {
+      data.frame() 
+    }
+  }) %>%
+  ungroup()
+
+if(nrow(spot_plot_data) > 0) {
+    ggplot(spot_plot_data, aes(x = Year, y = SpotRate * 100, color = as.factor(EvalDate), group = EvalDate)) +
+      geom_line(linewidth = 1) +
+      labs(
+        title = "5-Year Spot Curves (Bootstrapped)",
+        subtitle = "Continuous Compounding | Jan 5 - Jan 19, 2026",
+        x = "Maturity (Years)",
+        y = "Spot Rate (%)",
+        color = "Date"
+      ) +
+      theme_minimal()
+} else {
+    print("Check bond_results: all_spots contains no valid data.")
+}
+
+
+```
+
+```{r}
+library(dplyr)
+library(ggplot2)
+
+
+forward_curves_all <- spot_plot_data %>%
+  group_by(EvalDate) %>%
+  do({
+    
+    S1 <- .$SpotRate[which.min(abs(.$Year - 1))]
+    
+   
+    terms <- 1:4
+    fwd_rates <- sapply(terms, function(n) {
+      Sk_plus_n <- .$SpotRate[which.min(abs(.$Year - (1 + n)))]
+      
+      return((Sk_plus_n * (1 + n) - S1 * 1) / n)
+    })
+    
+    data.frame(Term = terms, ForwardRate = fwd_rates)
+  }) %>%
+  ungroup()
+
+
+ggplot(forward_curves_all, aes(x = Term, y = ForwardRate * 100, color = as.factor(EvalDate), group = EvalDate)) +
+  geom_line(linewidth = 1) +
+  geom_point() +
+  scale_x_continuous(breaks = 1:4, labels = c("1yr-1yr", "1yr-2yr", "1yr-3yr", "1yr-4yr")) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 0.1)) +
+  labs(
+    title = "1-Year Forward Curves (Terms 1-4 Years)",
+    subtitle = "Calculated from Spot Rates | Jan 5 - Jan 19, 2026",
+    x = "Forward Contract Term (Starting in 1 Year)",
+    y = "Forward Rate (Continuous Compounding)",
+    color = "Date"
+  ) +
+  theme_minimal()
+
+```
+
+```{r}
+library(dplyr)
+library(tidyr)
+
+yield_data_wide <- plot_data %>%
+  filter(round(TTM, 1) %in% c(1.0, 2.0, 3.0, 4.0, 5.0)) %>%
+  mutate(TTM = paste0("Y", round(TTM, 0))) %>%
+  select(EvalDate, TTM, YTM) %>%
+  distinct(EvalDate, TTM, .keep_all = TRUE) %>%
+  pivot_wider(names_from = TTM, values_from = YTM) %>%
+  arrange(EvalDate)
+
+
+yield_matrix <- as.matrix(yield_data_wide[,-1])
+rownames(yield_matrix) <- as.character(yield_data_wide$EvalDate)
+
+
+forward_data_wide <- forward_curves_all %>%
+  mutate(Term = paste0("F", Term)) %>%
+  select(EvalDate, Term, ForwardRate) %>%
+  pivot_wider(names_from = Term, values_from = ForwardRate) %>%
+  arrange(EvalDate)
+
+
+forward_matrix <- as.matrix(forward_data_wide[,-1])
+rownames(forward_matrix) <- as.character(forward_data_wide$EvalDate)
+
+
+calc_log_returns <- function(mat) {
+
+  mat_num <- apply(mat, 2, as.numeric)
+  
+  return(log(mat_num[2:10, ] / mat_num[1:9, ]))
+}
+
+yield_returns <- calc_log_returns(yield_matrix)
+forward_returns <- calc_log_returns(forward_matrix)
+
+cov_yield <- cov(yield_returns)
+cov_forward <- cov(forward_returns)
+
+print("Yield Covariance Matrix:")
+print(cov_yield)
+
+print("Forward Covariance Matrix:")
+print(cov_forward)
+
+```
+
+```{r}
+
+eigen_yield <- eigen(cov_yield)
+yield_values <- eigen_yield$values
+yield_vectors <- eigen_yield$vectors
+
+eigen_fwd <- eigen(cov_forward)
+fwd_values <- eigen_fwd$values
+fwd_vectors <- eigen_fwd$vectors
+
+cat("--- Yield Curve Eigenvalues ---\n")
+print(yield_values)
+
+cat("\n--- Yield Curve Eigenvectors (Columns) ---\n")
+print(yield_vectors)
+
+cat("\n--- Forward Curve Eigenvalues ---\n")
+print(fwd_values)
+
+cat("\n--- Forward Curve Eigenvectors (Columns) ---\n")
+
+print(fwd_vectors)
+
+
+```
+
+```{r}
+library(readr)
+library(lubridate)
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+
+raw_data <- read_csv("10bondinfo.csv")
+
+bond_data <- raw_data %>%
+  mutate(
+    Coupon = as.numeric(gsub("%", "", Coupon)) / 100,
+    Maturity = mdy(`Maturity Date`),
+    Price = as.numeric(`Close Price (% of par)`) / 100,
+    Freq = as.numeric(`No. of Payments per Year`),
+    CouponStart = mdy(`Coupon Start Date`), 
+    EvalDate = ymd(date)
+  )
+
+calc_ai <- function(settle, start, maturity, coupon, freq) {
+  if(is.na(start) | is.na(coupon) | is.na(freq)) return(0)
+  cpn_dates <- seq(start, maturity, by = paste0(12/freq, " months"))
+  last_cpn <- max(cpn_dates[cpn_dates <= settle])
+  next_cpn <- min(cpn_dates[cpn_dates > settle])
+  return((coupon * 100 / freq) * (as.numeric(settle - last_cpn) / as.numeric(next_cpn - last_cpn)))
+}
+
+ytm_func_robust <- function(price_dirty, coupon, freq, settle, maturity) {
+  if(is.na(maturity) | maturity <= settle) return(NA)
+  ttm <- as.numeric(maturity - settle) / 365.25
+  n_cpns <- ceiling(ttm * freq)
+  times <- seq(ttm %% (1/freq), ttm, length.out = n_cpns)
+  if(any(times == 0)) times[times == 0] <- 1/freq 
+  cf <- rep((coupon * 100) / freq, n_cpns)
+  cf[n_cpns] <- cf[n_cpns] + 100 
+  
+  f_obj <- function(y) sum(cf / (1 + y/freq)^(times * freq)) - (price_dirty * 100)
+  
+  tryCatch(uniroot(f_obj, interval = c(-0.1, 0.2))$root, error = function(e) NA)
+}
+
+bond_results <- bond_data %>%
+  rowwise() %>%
+  mutate(
+    AI_val = calc_ai(EvalDate, CouponStart, Maturity, Coupon, Freq),
+  
+    DirtyPrice = Price + (AI_val / 100),
+    YTM = ytm_func_robust(DirtyPrice, Coupon, Freq, EvalDate, Maturity),
+    BondLabel = paste("CAN", (Coupon * 100), month(Maturity, label = TRUE), format(Maturity, "%y")),
+    DateCol = format(EvalDate, "%b %d")
+  ) %>%
+  ungroup()
+
+ytm_table <- bond_results %>%
+  mutate(YTM_Pct = round(YTM * 100, 4)) %>%
+  select(BondLabel, DateCol, YTM_Pct) %>%
+  pivot_wider(names_from = DateCol, values_from = YTM_Pct)
+
+sorting_order <- bond_results %>% 
+  select(BondLabel, Maturity) %>% 
+  distinct() %>% 
+  arrange(Maturity) %>% 
+  pull(BondLabel)
+
+ytm_table <- ytm_table %>%
+  arrange(match(BondLabel, sorting_order))
+
+print(ytm_table)
+
+
+```
